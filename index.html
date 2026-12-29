@@ -1,677 +1,15 @@
 <!DOCTYPE html>
-<html lang="ko" style="--lt: #dee3e6; --dk: #8ca2ad;"><head>
-<script>
-(function() {
-
-
-
-
-
-const realParent = window.parent;
-const downloadTarget = '/';
-const cryptoObj = window.crypto;
-const RealURL = URL;
-const realDecodeURIComponent = decodeURIComponent;
-const RealTextEncoder = TextEncoder;
-const realAtob = atob;
-const realHistory = window.history;
-const RealHashChangeEvent = window.HashChangeEvent;
-const realDispatchEvent = window.dispatchEvent.bind(window);
-
-
-const realFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
-const HTML_TO_IMAGE_SRC = "https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.13/html-to-image.min.js";
-const HTML_TO_IMAGE_INTEGRITY = "sha512-iZ2ORl595Wx6miw+GuadDet4WQbdSWS3JLMoNfY8cRGoEFy6oT3G9IbcrBeL6AfkgpA51ETt/faX6yLV+/gFJg==";
-let htmlToImageLoad = null;
-const loadHtmlToImage = () => {
-if (!htmlToImageLoad) {
-htmlToImageLoad = (realFetch
-? realFetch(HTML_TO_IMAGE_SRC, { integrity: HTML_TO_IMAGE_INTEGRITY, credentials: 'omit', referrerPolicy: 'no-referrer' })
-: Promise.reject(new Error('fetch unavailable'))
-)
-.then((res) => {
-if (!res.ok) throw new Error('html-to-image failed to load (' + res.status + ')');
-return res.text();
-})
-.then((source) => {
-
-
-const hidden = ['define', 'module', 'exports'].map((k) => {
-const entry = { k, own: Object.prototype.hasOwnProperty.call(window, k), v: window[k] };
-try { window[k] = undefined; } catch (e) {}
-return entry;
-});
-try {
-const el = document.createElement('script');
-el.text = source;
-(document.head || document.documentElement).appendChild(el);
-} finally {
-hidden.forEach(({ k, own, v }) => {
-try { if (own) { window[k] = v; } else { delete window[k]; } } catch (e) {}
-});
-}
-if (!window.htmlToImage) throw new Error('html-to-image unavailable after load');
-return window.htmlToImage;
-});
-
-htmlToImageLoad.catch(() => { htmlToImageLoad = null; });
-}
-return htmlToImageLoad;
-};
-
-
-
-
-const newRequestId =
-cryptoObj && typeof cryptoObj.randomUUID === "function"
-? function () { return cryptoObj.randomUUID(); }
-: function () { return Date.now() + "-" + Math.random(); };
-
-
-
-let callbacksMap = new Map();
-let streamControllers = new Map();
-
-window.claude = {
-complete: (prompt) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'claudeComplete', id, prompt }, '*');
-});
-}
-};
-
-
-
-let storageReadsOut = 0;
-try { Object.defineProperty(window, '__storageReadsOut', { configurable: true, get: () => storageReadsOut }); } catch (e) {}
-window.storage = {
-get: (key, shared = false) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'storageGet', id, key, shared }, '*');
-storageReadsOut += 1;
-});
-},
-set: (key, value, shared = false) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'storageSet', id, key, value, shared }, '*');
-});
-},
-delete: (key, shared = false) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'storageDelete', id, key, shared }, '*');
-});
-},
-list: (prefix, shared = false) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'storageList', id, prefix, shared }, '*');
-storageReadsOut += 1;
-});
-}
-};
-
-
-const blobsByUrl = new Map();
-const realCreateObjectURL = URL.createObjectURL;
-const realRevokeObjectURL = URL.revokeObjectURL;
-const hasNoOrigin = window.origin === "null";
-URL.createObjectURL = (blob) => {
-const type = String(blob?.type);
-const url = !hasNoOrigin && /^image[/](png|jpe?g|gif|webp|avif|bmp|hei[cf])$/.test(type)
-? realCreateObjectURL(blob.slice(0, blob.size, type))
-: `blob-request://blob-${Date.now()}-${Math.random()}`;
-blobsByUrl.set(url, blob);
-return url;
-};
-URL.revokeObjectURL = (url) => {
-setTimeout(() => blobsByUrl.delete(url));
-realRevokeObjectURL(url);
-};
-
-
-window.fetch = (url, init = {}) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-const channelId = `fetch-${id}-${Date.now()}`;
-
-callbacksMap.set(id, { 
-resolve: (response) => {
-
-
-
-if (response.status === 204 || response.status === 205 || response.status === 304) {
-try {
-resolve(new Response(null, {
-status: response.status,
-statusText: response.statusText,
-headers: response.headers
-}));
-} catch (err) {
-
-reject(new TypeError(
-'Bridge fetch: unconstructable response (status ' + response.status + ')'
-));
-}
-return;
-}
-
-const stream = new ReadableStream({
-start(controller) {
-streamControllers.set(channelId, controller);
-},
-cancel() {
-streamControllers.delete(channelId);
-}
-});
-
-
-
-
-
-
-try {
-resolve(new Response(stream, {
-status: response.status,
-statusText: response.statusText,
-headers: response.headers
-}));
-} catch (err) {
-streamControllers.delete(channelId);
-reject(new TypeError(
-'Bridge fetch: unconstructable response (status ' + response.status + ')'
-));
-}
-},
-reject,
-channelId
-});
-
-realParent.postMessage({
-type: 'proxyFetch',
-id,
-url,
-init,
-channelId
-}, '*');
-});
-};
-
-let setOutOfSight = () => {};
-window.addEventListener('message', async (event) => {
-
-
-if (event.source !== realParent) return;
-if (event.data.type === 'outOfSight') {
-setOutOfSight(event.data.isOut === true);
-return;
-}
-if (event.data.type === 'takeScreenshot') {
-
-
-
-const screenshotNonce = event.data.nonce;
-const rootElement = document.getElementById('artifacts-component-root-html');
-if (!rootElement) {
-realParent.postMessage({
-type: 'screenshotError',
-nonce: screenshotNonce,
-error: new Error('Root element not found'),
-}, '*');
-return;
-}
-
-
-try {
-const htmlToImage = await loadHtmlToImage();
-
-
-const previewHeight = Math.ceil((rootElement.offsetWidth * 630) / 1200);
-const screenshot = await htmlToImage.toPng(rootElement, {
-...(rootElement.offsetHeight > previewHeight && {
-height: previewHeight,
-style: { height: window.getComputedStyle(rootElement).height, minHeight: '0', maxHeight: 'none' },
-}),
-imagePlaceholder:
-"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUGFdjePDgwX8ACOQDoNsk0PMAAAAASUVORK5CYII=",
-});
-realParent.postMessage({
-type: 'screenshotData',
-nonce: screenshotNonce,
-data: screenshot,
-}, '*');
-} catch (err) {
-realParent.postMessage({
-type: 'screenshotError',
-nonce: screenshotNonce,
-error: err instanceof Error ? err : new Error(String(err)),
-}, '*');
-}
-} else if (event.data.type === 'claudeComplete') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-} else {
-callback.resolve(event.data.completion);
-}
-callbacksMap.delete(event.data.id);
-} else if (event.data.type === 'proxyFetchResponse') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-callbacksMap.delete(event.data.id);
-} else {
-
-callback.resolve({
-status: event.data.status,
-statusText: event.data.statusText,
-headers: event.data.headers
-});
-
-if (!event.data.body) {
-callbacksMap.delete(event.data.id);
-}
-}
-} else if (event.data.type === 'proxyFetchStream') {
-
-const controller = streamControllers.get(event.data.channelId);
-if (controller) {
-if (event.data.error) {
-controller.error(new Error(event.data.error));
-streamControllers.delete(event.data.channelId);
-} else if (event.data.done) {
-controller.close();
-streamControllers.delete(event.data.channelId);
-
-const callback = Array.from(callbacksMap.entries()).find(
-([_, value]) => value.channelId === event.data.channelId
-);
-if (callback) {
-callbacksMap.delete(callback[0]);
-}
-} else if (event.data.chunk) {
-controller.enqueue(new Uint8Array(event.data.chunk));
-}
-}
-} else if (event.data.type === 'storageGet') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-storageReadsOut -= 1;
-if (event.data.error) {
-callback.reject(Object.assign(new Error(event.data.error), { code: event.data.code }));
-} else {
-callback.resolve(event.data.result);
-}
-callbacksMap.delete(event.data.id);
-} else if (event.data.type === 'storageSet') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-} else {
-callback.resolve(event.data.result);
-}
-callbacksMap.delete(event.data.id);
-} else if (event.data.type === 'storageDelete') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-} else {
-callback.resolve(event.data.result);
-}
-callbacksMap.delete(event.data.id);
-} else if (event.data.type === 'storageList') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-storageReadsOut -= 1;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-} else {
-callback.resolve(event.data.result);
-}
-callbacksMap.delete(event.data.id);
-}
-});
-
-
-
-const resolvedHref = (linkEl) => {
-if (typeof linkEl.href === "string") return linkEl.href;
-const written = linkEl.href?.baseVal;
-
-if (!written || written.trim().startsWith("#")) return "";
-try {
-return new RealURL(written, linkEl.baseURI).href;
-} catch (error) {
-return written;
-}
-};
-
-
-
-const sameDocumentFragment = (linkEl) => {
-const written = linkEl.getAttribute("href")?.trim();
-if (!written?.startsWith("#") || document.querySelector("base[href]")) return null;
-return written.slice(1);
-};
-
-
-const focusFragmentTarget = (target, focusVisible) => {
-if (!document.hasFocus() || target === document.body) return;
-target.focus({ preventScroll: true, focusVisible });
-if (document.activeElement === target || target.hasAttribute("tabindex")) return;
-const takeBack = () => {
-if (document.activeElement === target) return;
-target.removeAttribute("tabindex");
-target.removeEventListener("blur", takeBack);
-};
-target.setAttribute("tabindex", "-1");
-target.addEventListener("blur", takeBack);
-target.focus({ preventScroll: true, focusVisible });
-takeBack();
-};
-
-
-const moveAddress = (fragment) => {
-const oldURL = window.location.href;
-const newURL = new RealURL("#" + fragment, oldURL).href;
-if (newURL === oldURL) return;
-try {
-realHistory.replaceState(realHistory.state, "", newURL);
-} catch (error) {
-
-return;
-}
-setTimeout(() => realDispatchEvent(new RealHashChangeEvent("hashchange", { oldURL, newURL })));
-};
-
-const scrollToFragment = (fragment, linkEl) => {
-let decoded = fragment;
-try {
-decoded = realDecodeURIComponent(fragment);
-} catch (error) {}
-let target = document.getElementById(fragment) ?? document.getElementById(decoded);
-for (const named of target ? [] : document.getElementsByName(decoded)) {
-if (named.localName === "a") {
-target = named;
-break;
-}
-}
-if (target) {
-target.scrollIntoView();
-focusFragmentTarget(target, linkEl.matches(":focus-visible"));
-} else if (decoded.toLowerCase() === "top") {
-window.scrollTo(0, 0);
-} else {
-return false;
-}
-return true;
-};
-
-
-const hexPair = /^[0-9a-f]{2}$/i;
-const dataUrlFile = (href) => {
-const hash = href.indexOf("#");
-const url = hash === -1 ? href : href.slice(0, hash);
-const comma = url.indexOf(",");
-if (comma === -1) return null;
-const header = url.slice(0, comma);
-const payload = url.slice(comma + 1);
-const mimeMatch = header.match(/data:([^;]+)/);
-const mimeType = mimeMatch ? mimeMatch[1] : "application/octet-stream";
-const declaredBase64 = header
-.split(";")
-.slice(1)
-.some((param) => param.trim().toLowerCase() === "base64");
-const type = mimeMatch ? mimeMatch[1].trim().toLowerCase() : "";
-const binaryType = type !== "" && !type.startsWith("text/");
-if (declaredBase64 || (binaryType && !payload.includes("%"))) {
-let binary = null;
-try {
-binary = realAtob(
-payload.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))),
-);
-} catch (error) {
-if (declaredBase64) return null;
-}
-if (binary !== null) {
-const bytes = new Uint8Array(binary.length);
-for (let i = 0; i < binary.length; i++) {
-bytes[i] = binary.charCodeAt(i);
-}
-return { mimeType, data: bytes.buffer };
-}
-}
-const input = new RealTextEncoder().encode(payload);
-const bytes = new Uint8Array(input.length);
-let length = 0;
-for (let i = 0; i < input.length; i++) {
-if (input[i] === 0x25 && i + 2 < input.length) {
-const pair = String.fromCharCode(input[i + 1], input[i + 2]);
-if (hexPair.test(pair)) {
-bytes[length++] = parseInt(pair, 16);
-i += 2;
-continue;
-}
-}
-bytes[length++] = input[i];
-}
-return { mimeType, data: bytes.slice(0, length).buffer };
-};
-
-const onLinkClick = (event) => {
-
-if (typeof event.target?.closest !== "function") return;
-
-const linkEl = event.target.closest("a, area[href]");
-const href = linkEl && resolvedHref(linkEl);
-if (!href) return;
-
-const fragment = sameDocumentFragment(linkEl);
-if (fragment !== null) {
-const handledByArtifact = event.defaultPrevented;
-event.preventDefault();
-if (handledByArtifact || fragment === "") return;
-
-if (false && (event.isTrusted || document.hasFocus())) moveAddress(fragment);
-if (scrollToFragment(fragment, linkEl)) return;
-
-
-realParent.postMessage({ type: 'openExternal', href }, '*');
-return;
-}
-const filename = linkEl.getAttribute("download") ?? "";
-
-event.preventDefault();
-event.stopImmediatePropagation();
-followLink(href, filename);
-};
-
-const followLink = (href, filename) => {
-if (/^blob(-request)?:/.test(href)) {
-const blob = blobsByUrl.get(href);
-if (!blob) return;
-void blob.arrayBuffer().then((data) => {
-realParent.postMessage({
-type: "downloadFile",
-filename,
-data,
-mimeType: blob.type || "application/octet-stream",
-}, downloadTarget);
-});
-} else if (href.startsWith("data:")) {
-const file = dataUrlFile(href);
-if (!file) return;
-realParent.postMessage({
-type: "downloadFile",
-filename,
-data: file.data,
-mimeType: file.mimeType,
-}, downloadTarget);
-} else {
-let linkUrl;
-try {
-linkUrl = new URL(href);
-} catch (error) {
-return;
-}
-
-if (linkUrl.hostname === window.location.hostname) return;
-
-realParent.postMessage({
-type: 'openExternal',
-href,
-}, '*');
-}
-};
-window.addEventListener('click', onLinkClick);
-
-
-
-const RealAnchor = window.HTMLAnchorElement;
-const RealMouseEvent = window.MouseEvent;
-const anchorProto = RealAnchor?.prototype;
-const superProto = anchorProto && Object.getPrototypeOf(anchorProto);
-if (typeof RealAnchor === 'function' && typeof RealMouseEvent === 'function' && typeof superProto?.click === 'function' && typeof superProto?.dispatchEvent === 'function') {
-const onMissedClick = (event) => {
-if (!event.defaultPrevented) onLinkClick(event);
-};
-
-
-window.addEventListener('click', (event) => {
-const pressed = event.composedPath().find((el) => ['a', 'input', 'label', 'summary'].includes(el.localName));
-if (pressed instanceof RealAnchor && !pressed.isContentEditable && event instanceof RealMouseEvent && event.cancelable) setTimeout(() => {
-if (!event.defaultPrevented && pressed.matches('[download][href^="blob:"]')) followLink(pressed.href, pressed.download);
-});
-}, true);
-
-const listening = new WeakSet();
-const callHearingMissed = (anchor, bubbles, call) => {
-if (!(anchor instanceof RealAnchor) || !anchor.matches('[download], [href^="blob:"]') || (anchor.isConnected && bubbles) || listening.has(anchor)) {
-return call();
-}
-listening.add(anchor);
-anchor.addEventListener('click', onMissedClick);
-try {
-return call();
-} finally {
-listening.delete(anchor);
-anchor.removeEventListener('click', onMissedClick);
-}
-};
-anchorProto.click = function () {
-return callHearingMissed(this, true, () => superProto.click.call(this));
-};
-anchorProto.dispatchEvent = function (event) {
-const call = () => superProto.dispatchEvent.call(this, event);
-return event instanceof RealMouseEvent && event.type === 'click' ? callHearingMissed(this, event.bubbles, call) : call();
-};
-}
-
-const originalOpen = window.open;
-window.open = function (url) {
-realParent.postMessage({
-type: "openExternal",
-href: url,
-}, "*");
-};
-
-window.addEventListener('error', (event) => {
-realParent.postMessage({ type: 'console', message: 'Uncaught Error: ' + event.message }, '*');
-});
-const { failedLoadText, forwardConsole } = (() => {
-function failedLoadText(r){try{const t=r;if(t.isTrusted!==!0||t.type!=="error")return;const e=t.target,i=e.complete===!1||e.naturalWidth>0||e.error===null;if(e.nodeType!==1||i)return;const n=e.currentSrc!==e.src&&e.currentSrc||e.getAttribute("src")||e.getAttribute("href");return n?`Couldn\u2019t load ${n.length>200?n.slice(0,100)+"\u2026"+n.slice(-100):n}`:void 0}catch{return}}function forwardConsole(r,t){const e=String,i=o=>{try{return failedLoadText(o)??e(o??"")}catch{return"[object Object]"}},n=[["log",""],["error","Error: "],["warn","Warning: "]];for(const[o,s]of n){const u=r[o];r[o]=(...c)=>{u.apply(r,c),t(s+c.map(i).join(" "))}}}
-return { failedLoadText, forwardConsole };
-})();
-
-
-window.addEventListener('unhandledrejection', (event) => {
-
-const failedLoad = failedLoadText(event.reason);
-setTimeout(() => {
-if (event.defaultPrevented || document.readyState === 'loading' || !window.innerHeight) return;
-for (const el of document.querySelectorAll('body *')) {
-if (el.getBoundingClientRect().height > 0) return;
-}
-if (document.body?.innerText.trim()) return;
-realParent.postMessage({ type: 'console', message: 'Uncaught Error: ' + (event.reason?.message || failedLoad || event.reason) }, '*');
-}, 1000);
-});
-
-try {
-(() => {
-const u=URL;function guardAgainstLeaving(t,d,g){const{navigation:n}=t;if(t===t.top||!(n instanceof t.EventTarget&&"currentEntry"in n))return()=>{};const{document:o,navigator:s}=t,i="userAgentData"in s,v=i?/^about:/:/^(?!https?:|data:|blob:)/,c=a=>{const{canIntercept:f,destination:l,downloadRequest:h}=a;if(a.defaultPrevented||!a.cancelable||f||h!==null||v.test(l.url)||(a.preventDefault(),!o.hasFocus()||!i&&o.activeElement?.matches(":read-write")))return;const e=new u(l.url),r=new u(o.baseURI);e.protocol==="blob:"||e.origin!==r.origin?s.userActivation?.isActive!==!1&&d(e.href):i&&e.hash&&e.pathname+e.search===r.pathname+r.search&&g?.(e.hash.slice(1))};return n.addEventListener("navigate",c),()=>n.removeEventListener("navigate",c)}
-guardAgainstLeaving(window, (href) => followLink(href, ""), (fragment) => {
-if (false) moveAddress(fragment);
-scrollToFragment(fragment, document.activeElement ?? document.documentElement);
-});
-})();
-} catch (e) {}
-
-
-try {
-(() => {
-function hearStoppedLinkClicks(o,l){const i=Reflect.get(o.EventTarget.prototype,"addEventListener"),r=o.setTimeout.bind(o);o.addEventListener("click",t=>{const s=t.target.closest?.("a, area[href], input, label, select, summary, textarea");if(!s?.matches("a, area")||!(t.isTrusted||s.hasAttribute("download")))return;const a=t.composedPath(),n=a.slice(a.indexOf(s),-1),c=e=>{e===t&&t.cancelBubble&&!t.defaultPrevented&&l(t,s)};for(const e of n)i.call(e,"click",c);r(()=>{for(const e of n)e.removeEventListener("click",c)})},!0)}
-hearStoppedLinkClicks(window, (event, linkEl) => {
-
-const href = resolvedHref(linkEl);
-const elsewhere = /^(https?|blob-request|data):/.test(href) && !href.startsWith(new RealURL(linkEl.baseURI).origin + "/");
-if (elsewhere && !linkEl.isContentEditable) onLinkClick(event);
-});
-})();
-} catch (e) {}
-
-try {
-if (false) (() => {
-const z=/^(text|search|url|tel|email|password|number|date|month|week|time|datetime-local)$/;function sendSubmitEvents(o,x){const{document:d,SubmitEvent:K}=o,{apply:C,get:m,getPrototypeOf:D}=Reflect,{stringify:I}=JSON,{max:R}=Math,q=String,s=o.HTMLFormElement.prototype,V=o.Document.prototype,p=m(s,"requestSubmit");let M=!p;const u=d.createElement("form");if(u.addEventListener("submit",t=>{M=!0,t.preventDefault(),t.stopPropagation()}),d.documentElement.append(u),u.requestSubmit?.(),u.remove(),M)return()=>{};const k=o.setTimeout.bind(o),_=o.clearTimeout.bind(o),c=(t,e)=>m(s,e,t),E=new WeakSet,H=t=>/^(submit|image)$/.test(t.type),f=(t,e)=>{if(E.has(t)||!c(t,"isConnected"))return;const n=V.hasFocus.call(d)?"reportValidity":"checkValidity";E.add(t);const r=(c(t,"noValidate")||e?.formNoValidate||s[n].call(t))&&s.dispatchEvent.call(t,new K("submit",{bubbles:!0,cancelable:!0,submitter:e}));E.delete(t),r&&(e?.formMethod||c(t,"method"))==="dialog"&&s.closest.call(t,"dialog")?.close(e?.getAttribute("value")??void 0)},T=t=>t.composedPath().find(e=>e.tagName==="BUTTON"||e.tagName==="INPUT");let b=0,S=0;const O=t=>{b+=t.filter(({target:e,attributeName:n,oldValue:r})=>!n||s.getAttribute.call(e,n)!==r).length},g=new o.MutationObserver(O),h=t=>{O(g.takeRecords());const e=[...c(t,"elements")];return I([b,e.map(n=>[n.checked,q(n.value)])])},N=(t,e)=>{for(const n of[d,t.getRootNode()])g.observe(n,{subtree:!0,childList:!0,attributeOldValue:!0,characterData:!0});return _(S),S=k(()=>g.disconnect(),1e3),h(e)},v=()=>{b++};let L;const F=t=>{const e=T(t);L=t.type==="keydown"&&t.key==="Enter"&&e?.form?N(e,e.form):void 0},P=new WeakMap,W=t=>{const e=T(t);if(e?.form){const n=N(e,e.form);P.set(e,t.isTrusted&&!t.detail&&L||n)}},A=new WeakSet,y=o.EventTarget.prototype,U=Object.freeze({__proto__:null,apply(t,e,n){C(t,e,n),e&&n[0]==="click"&&A.add(e)}}),B=m(y,"addEventListener");y.addEventListener=new Proxy(B,U);const j=t=>{const e=x?.(t);return!!(e?e.onClick:t.onclick)},$=(t,e)=>{const n=t.composedPath(),r=R(n.indexOf(e.form),n.indexOf(e)+1),i=e.hasAttribute("type");return n.slice(0,r).some(l=>j(l)||!i&&A.has(l))},w=Object.entries({click:W,copy:v,DOMActivate:t=>{const e=T(t);t.isTrusted&&e?.form&&H(e)&&!e.matches(":disabled")&&!$(t,e)&&h(e.form)===P.get(e)&&f(e.form,e)},keydown:F,keypress:t=>{const e=t.composedPath()[0],{form:n}=e,r=a=>a.tagName==="INPUT"&&z.test(a.type);if(!t.isTrusted||t.key!=="Enter"||!n||!r(e))return;const i=e.getRootNode(),l=[...c(n,"elements"),...D(i).querySelectorAll.call(i,"input[type=image]")].filter(a=>a.form===n);if(l.filter(r).length===1&&!l.some(H)){const a=L;k(()=>{!t.defaultPrevented&&h(n)===a&&f(n,null)})}},keyup:F,focusin:v,submit:v});for(const[t,e]of w)o.addEventListener(t,e,!0);return s.requestSubmit=function(t){p.call(this,t),f(this,t??null)},()=>{for(const[t,e]of w)o.removeEventListener(t,e,!0);s.requestSubmit=p,y.addEventListener=B}}
-sendSubmitEvents(window);
-})();
-} catch (e) {}
-
-try {
-(() => {
-
-const { AbortController, getSelection, HTMLInputElement, InputEvent, Intl, navigator, setTimeout } = window;
-"use strict";var decimalComma=(()=>{var u=Object.defineProperty;var E=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var h=Object.prototype.hasOwnProperty;var L=(n,e)=>{for(var t in e)u(n,t,{get:e[t],enumerable:!0})},I=(n,e,t,o)=>{if(e&&typeof e=="object"||typeof e=="function")for(let a of w(e))!h.call(n,a)&&a!==t&&u(n,a,{get:()=>e[a],enumerable:!(o=E(e,a))||o.enumerable});return n};var T=n=>I(u({},"__esModule",{value:!0}),n);var R={};L(R,{keepDecimalCommas:()=>D});function m(n={}){Object.assign(s,n),navigator.platform==="iPhone"?A():(navigator.userAgent.includes("; wv)")||k())&&C()}function k(){return/Android.* Chrome\//.test(navigator.userAgent)&&navigator.language.startsWith("es-")&&navigator.language!=="es-CR"}function A(){v(()=>!0);let n,e=!1;window.addEventListener("keydown",t=>{n=t.key===","&&!t.repeat?t:void 0,e=!1},!0),window.addEventListener("beforeinput",t=>{e=t.data===""},!0),window.addEventListener("keyup",t=>{let o=d(t);n&&e&&M(n,t)&&o?.inputMode==="decimal"&&f()&&g(o)},!0)}function C(){let n=()=>l(navigator.language)&&!l();v(n);let e;for(let t of["beforeinput","textInput"])window.addEventListener(t,o=>{e=d(o)?.value},!0),window.addEventListener(t,o=>{let a=d(o);o.data===","&&a&&(o.defaultPrevented||t==="textInput")&&a.matches(":focus")&&a.value===e&&n()&&f()&&x(a)&&(o.preventDefault(),g(a))})}function x(n){return["beforeinput","textInput"].every(e=>n.dispatchEvent(new InputEvent(e,{data:".",inputType:"insertText",bubbles:!0,cancelable:!0,composed:!0})))}function d(n){let[e]=n.composedPath();return e instanceof HTMLInputElement&&e.type==="number"&&e.inputMode!=="numeric"&&!/^\d+$/.test(e.step)?e:void 0}function M(n,e){return e.key===n.key&&e.target===n.target&&e.timeStamp-n.timeStamp<2}function g(n){let e=n.value;document.execCommand("insertText",!1,"."),/^-?\d+$/.test(e)&&n.value===e&&P(n)}function P(n){let e=new AbortController,t={signal:e.signal};n.addEventListener("keydown",()=>{e.abort(),getSelection()?.modify("move","forward","lineboundary")},t);for(let o of["pointerdown","blur"])n.addEventListener(o,()=>e.abort(),t)}function l(n){return 1.5.toLocaleString(n).includes(",")}var s={},c={};function f(n=1/0){let{timeZone:e}=new Intl.DateTimeFormat().resolvedOptions(),t=c[e]??(c[e]=K(e));for(let o=0;o<n&&!(e in s);o++){let{done:a,value:i}=t.next();a&&(s[e]=i)}return s[e]}function v(n){let e=!1,t=()=>{f(20)===void 0&&setTimeout(t)};for(let o of["focusin","keydown"])window.addEventListener(o,a=>{!e&&d(a)&&(e=!0,setTimeout(()=>{n()&&t()}))},!0)}function*K(n){let e=n.replace("Kyiv","Kiev").replace("Ho_Chi_Minh","Saigon").replace("Nuuk","Godthab").replace("Faroe","Faeroe").replace("Argentina/",""),t="ABCDEFGHIJKLMNOPQRSTUVWXYZ".split(""),o=navigator.languages.join().match(/\b[A-Z]{2}\b/g)??[];for(let a of[...o,...t.flatMap(i=>t.map(r=>i+r))]){let i=new Intl.Locale(`und-${a}`),r=i.getTimeZones?.()??[];if(r.includes(n)||r.includes(e)){let{language:b,region:p}=i.maximize();return l(p==="PY"?"es-PY":`${b}-${p}`)}yield}return!1}var y=!1;function D(){y||(y=!0,m({"Africa/Johannesburg":!1,"America/Costa_Rica":!1,"America/La_Paz":!1}))}return T(R);})();
-decimalComma.keepDecimalCommas();
-})();
-} catch (e) {}
-
-try {
-(() => {
-const m=1e3,b=Reflect.apply;function lacksWebgl(e,l=Object.getOwnPropertyDescriptor(e.HTMLCanvasElement.prototype,"getContext")?.value){if(typeof e.WebGLRenderingContext!="function")return!0;if(typeof l!="function")return!1;const u=e.document.createElement("canvas"),o=b(l,u,["webgl"])??b(l,u,["experimental-webgl"]);return o instanceof e.WebGLRenderingContext&&o.getExtension("WEBGL_lose_context")?.loseContext(),o===null}function watchWebgl(e,l){const u=e.setTimeout.bind(e),o=e.HTMLCanvasElement.prototype,i=Object.getOwnPropertyDescriptor(o,"getContext"),f=i?.value;if(!i||typeof f!="function")return()=>{};let s=!1,d=!1,p=!1,c=null;const g=new WeakSet,h=new WeakSet,C=t=>{const{width:n,height:r}=t.getBoundingClientRect();return t.isConnected&&t.ownerDocument===e.document&&n>0&&r>0},a=()=>{d||(d=p)},L=(t,n,r)=>{if(n!=="webgl"&&n!=="webgl2"&&n!=="experimental-webgl"){r&&h.add(t);return}if(r){c=!0;return}s||g.has(t)||(c??(c=!lacksWebgl(e,f)),!c&&(g.add(t),e.addEventListener("error",a),e.addEventListener("unhandledrejection",a),p=!0,u(()=>{p=!1},0),u(()=>{!s&&!h.has(t)&&(d||C(t))&&(s=!0,l())},1e3)))};return Object.defineProperty(o,"getContext",{...i,value:function(...n){const r=b(f,this,n);try{L(this,n[0],r!==null)}catch{}return r}}),()=>{s=!0,e.removeEventListener("error",a),e.removeEventListener("unhandledrejection",a),Object.defineProperty(o,"getContext",i)}}
-watchWebgl(window, () => realParent.postMessage({ type: 'webglUnavailable' }, '*'));
-})();
-} catch (e) {}
-
-        try {
-          (() => {
-            // A page may have a class Element of its own.
-            const { Element, HTMLElement, ShadowRoot } = window;
-            "use strict";var unusedEscape=(()=>{var s=Object.defineProperty;var h=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var b=Object.prototype.hasOwnProperty;var g=(e,t)=>{for(var o in t)s(e,o,{get:t[o],enumerable:!0})},v=(e,t,o,r)=>{if(t&&typeof t=="object"||typeof t=="function")for(let n of w(t))!b.call(e,n)&&n!==o&&s(e,n,{get:()=>t[n],enumerable:!(r=h(t,n))||r.enumerable});return e};var _=e=>v(s({},"__esModule",{value:!0}),e);var L={};g(L,{watchUnusedEscape:()=>S});var T=/^(checkbox|radio|range|button|submit|reset|image)$/i;function d(e){return document.designMode==="on"?!0:A(e.composedPath()[0]??e.target)}function A(e){if(!(e instanceof Element))return!1;let t=e.closest("input,textarea,select");return t!==null&&!(t.tagName==="INPUT"&&T.test(t.getAttribute("type")??""))?!0:e instanceof HTMLElement&&e.isContentEditable}var N=/Mac/.test(navigator.platform);var q=Object.freeze({__frame_escape:!0,__fc_escape:!0});function x(e){return e instanceof HTMLElement&&e.popover!=="manual"}function P(e){return[document,...e.filter(t=>t instanceof ShadowRoot)]}function u(e){if(document.fullscreenElement)return!0;let t=P(e),o=()=>t.some(r=>r.querySelector("dialog:modal")!==null);try{return o()||t.some(r=>Array.from(r.querySelectorAll("[popover]:popover-open")).some(x))}catch{try{return o()}catch{return!1}}}function f(e){return R(e)&&!d(e)}function R(e){return!(e.defaultPrevented||e.repeat||e.isComposing||e.keyCode===229||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)}var a=new Set,m=new WeakSet,c={code:"",at:-1/0},M=10;typeof window<"u"&&(window.addEventListener("keydown",e=>{let{code:t,timeStamp:o}=e;(a.has(t)&&!e.metaKey||t===c.code&&o-c.at<M)&&m.add(e),a.add(t)},{capture:!0,passive:!0}),window.addEventListener("keyup",({code:e,key:t,timeStamp:o})=>{a.delete(e),c={code:e,at:o},t==="Meta"&&a.clear()},{capture:!0,passive:!0}),window.addEventListener("blur",()=>a.clear()));function p(e){return e.repeat||m.has(e)}var E=["keydown","keypress","keyup"];function S(e){let t=new WeakSet,o=EventTarget.prototype,r=Reflect.get(o,"addEventListener");r.call(window,"keydown",n=>{let i=n.composedPath();n instanceof KeyboardEvent&&n.key==="Escape"&&n.isTrusted&&!p(n)&&f(n)&&!u(i)&&!i.some(l=>t.has(l)||E.some(y=>Reflect.get(l,`on${y}`)))&&e()},!0),o.addEventListener=function(...n){let i=this??window;return E.includes(n[0])&&n[1]instanceof Object&&t.add(i),r.apply(i,n)}}return _(L);})();
-            unusedEscape.watchUnusedEscape(() => realParent.postMessage({ type: 'unusedEscape' }, '*'));
-          })();
-        } catch (e) {}
-
-
-forwardConsole(window.console, (line) => realParent.postMessage({ type: 'console', message: line }, '*'));
-})();
-</script>
-<style id="claude-scrollbar">@layer claude-scrollbar{*{scrollbar-width:thin}html{scrollbar-color:rgb(128 128 128 / 50%) transparent}}</style>
+<html lang="ko">
+<head>
 <meta charset="utf-8">
 <title>체스</title>
-<meta name="claude:search" content="체스 게임. 혼자서 두 사람이 번갈아 두거나 AI와 대결할 수 있고, AI 대결에서는 도움 받기 버튼으로 다음에 두면 유리한 수를 추천받을 수 있다. 우드톤 체스판 화면. 기물을 직접 배치해 시작하는 실험 모드와 대국, 배치 저장 및 불러오기, 기보 보기와 수 직접 입력, AI끼리 구경하기, 대국 후 AI 코치 리뷰, 직접 만드는 퍼즐, 효과음, 2D/3D 화면 전환, 친구와 대결도 있다.">
+<meta name="description" content="브라우저에서 바로 하는 체스. AI(ELO 100~4000), 기본 퍼즐 100개, ELO 측정, 랭킹·친구 대결, 2D/3D 화면, 앱 설치까지.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#b58863">
+<meta name="apple-mobile-web-app-title" content="체스">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
 :root{--bg:#f4efe6;--fg:#2b2118;--card:#fffaf0;--bd:#d9ccb6;--lt:#f0d9b5;--dk:#b58863;--ac:#3b7dd8;--sel:#f6e05e;--last:rgba(246,224,94,.55);--chk:#e5534b;--mut:#7a6b58;
@@ -756,15 +94,15 @@ button:disabled{opacity:.45;cursor:not-allowed}
 @media (max-height:700px){.wrap{padding-bottom:12px}.tile{min-height:50px;padding:8px 12px}}
 </style>
 </head>
-<body id="artifacts-component-root-html">
-<svg width="0" height="0" style="position:absolute"><defs><linearGradient id="gw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fffdf8"></stop><stop offset="1" stop-color="#d8cdb8"></stop></linearGradient><linearGradient id="gb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6a605a"></stop><stop offset="1" stop-color="#1d1816"></stop></linearGradient></defs></svg>
-<div id="toast">아래 설치 방법을 따라 해 주세요</div>
+<body>
+<svg width='0' height='0' style='position:absolute'><defs><linearGradient id='gw' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#fffdf8'/><stop offset='1' stop-color='#d8cdb8'/></linearGradient><linearGradient id='gb' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#6a605a'/><stop offset='1' stop-color='#1d1816'/></linearGradient></defs></svg>
+<div id="toast" hidden></div>
 <button id="gear" onclick="setOpen(1)">⚙</button>
-<button id="accb" onclick="accOpen(1)"><img class="av" style="width:26px;height:26px" src="data:image/jpeg;base64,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"><span>Chess_Create</span></button>
-<div id="accp" class="modal" onclick="if(event.target===this)accOpen(0)" hidden=""><div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px" id="acct">👤 내 프로필</b><button onclick="accOpen(0)">✖</button></div><div id="accc" style="display:flex;flex-direction:column;gap:10px"><label style="align-self:center;cursor:pointer;text-align:center"><img class="av" style="width:84px;height:84px" src="data:image/jpeg;base64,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"><input id="pfile" type="file" accept="image/*" hidden="" onchange="setPhoto(this)"><div class="sub">사진을 눌러 변경</div></label><div style="display:flex;gap:8px"><input id="pnm" type="text" maxlength="12" value="Chess_Creater" placeholder="이름"><button onclick="saveName()">저장</button></div><div class="sub" style="text-align:center">내 코드 <b style="font-size:16px;letter-spacing:1px;color:var(--fg)">5ksgTXkEdXfV</b> <button data-c="5ksgTXkEdXfV" onclick="copyStr(this.dataset.c)" style="padding:2px 10px;font-size:12px">복사</button><br>친구가 이 코드로 나를 추가할 수 있어요</div><div style="text-align:center">ELO 미측정 (📊 ELO 측정하기)</div><button onclick="doLogout()">로그아웃</button></div></div></div>
-<div id="dlp" class="modal" onclick="if(event.target===this)dlOpen(0)"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">📥 다운로드 · 설치</b><button onclick="dlOpen(0)">✖</button></div><div id="dlc" style="display:flex;flex-direction:column;gap:10px"><p class="sub">안드로이드에서 앱처럼 설치하거나, 파일로 받아 오프라인에서 즐길 수 있어요.</p><button class="help" onclick="doInstall()">📲 앱으로 설치 (방법 보기)</button><button onclick="dlHtml()">💾 HTML 파일로 다운로드 (오프라인)</button><div class="sub" style="text-align:left;line-height:1.7">• <b>안드로이드·크롬북·윈도우(Chrome/Edge)</b>: 위 설치 버튼, 또는 주소창의 설치 아이콘 / 메뉴 ⋮ → "앱 설치"<br>• <b>아이폰·아이패드(Safari)</b>: 공유 버튼 → "홈 화면에 추가"<br>• 설치하면 인터넷 없이도 실행돼요 (처음 한 번은 접속이 필요해요)<br>• APK·EXE 파일이 꼭 필요하면 pwabuilder.com에 이 사이트 주소를 넣어 만들 수 있어요</div></div></div></div>
-<div id="invp" class="modal" hidden=""><div class="card" id="invc"></div></div>
-<div id="setp" onclick="if(event.target===this)setOpen(0)" hidden=""><div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">⚙ 설정</b><button onclick="setOpen(0)">✖</button></div><div id="setb"><div class="row"><b>화면</b><div class="chips"><button class="on" data-k="view" data-v="2d" onclick="setSt(this.dataset.k,this.dataset.v)">2D</button><button class="" data-k="view" data-v="3d" onclick="setSt(this.dataset.k,this.dataset.v)">3D</button></div></div><div class="row"><b>보드 색</b><div class="chips"><button class="" data-k="bt" data-v="wood" onclick="setSt(this.dataset.k,this.dataset.v)">우드</button><button class="" data-k="bt" data-v="green" onclick="setSt(this.dataset.k,this.dataset.v)">그린</button><button class="on" data-k="bt" data-v="blue" onclick="setSt(this.dataset.k,this.dataset.v)">블루</button><button class="" data-k="bt" data-v="slate" onclick="setSt(this.dataset.k,this.dataset.v)">슬레이트</button></div></div><div class="row"><b>화면 테마</b><div class="chips"><button class="on" data-k="thm" data-v="auto" onclick="setSt(this.dataset.k,this.dataset.v)">자동</button><button class="" data-k="thm" data-v="light" onclick="setSt(this.dataset.k,this.dataset.v)">라이트</button><button class="" data-k="thm" data-v="dark" onclick="setSt(this.dataset.k,this.dataset.v)">다크</button></div></div><div class="row"><b>효과음</b><div class="chips"><button class="on" data-k="snd" data-v="1" onclick="setSt(this.dataset.k,this.dataset.v)">켜짐</button><button class="" data-k="snd" data-v="0" onclick="setSt(this.dataset.k,this.dataset.v)">꺼짐</button></div></div><div class="row"><b>진동</b><div class="chips"><button class="on" data-k="vib" data-v="1" onclick="setSt(this.dataset.k,this.dataset.v)">켜짐</button><button class="" data-k="vib" data-v="0" onclick="setSt(this.dataset.k,this.dataset.v)">꺼짐</button></div></div><div class="row"><b>이동 가능 칸 표시</b><div class="chips"><button class="on" data-k="dots" data-v="1" onclick="setSt(this.dataset.k,this.dataset.v)">켜짐</button><button class="" data-k="dots" data-v="0" onclick="setSt(this.dataset.k,this.dataset.v)">꺼짐</button></div></div><div class="row"><b>좌표 표시</b><div class="chips"><button class="on" data-k="coords" data-v="1" onclick="setSt(this.dataset.k,this.dataset.v)">켜짐</button><button class="" data-k="coords" data-v="0" onclick="setSt(this.dataset.k,this.dataset.v)">꺼짐</button></div></div><div class="row"><b>볼륨</b><input type="range" min="0" max="100" value="100" data-k="vol" oninput="setSt(this.dataset.k,this.value)"></div><div class="row"><b>전적 (AI 대국)</b><span>0승 0무 0패</span><button onclick="lsSet(&quot;chess.stat.v1&quot;,{w:0,d:0,l:0});drawSet()" style="align-self:flex-start;padding:4px 12px;font-size:13px">초기화</button></div></div><button class="help" onclick="setOpen(0)">닫기</button></div></div>
+<button id="accb" onclick="accOpen(1)">👤 로그인</button>
+<div id="accp" class="modal" hidden onclick="if(event.target===this)accOpen(0)"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px" id="acct">👤 계정</b><button onclick="accOpen(0)">✖</button></div><div id="accc" style="display:flex;flex-direction:column;gap:10px"></div></div></div>
+<div id="dlp" class="modal" hidden onclick="if(event.target===this)dlOpen(0)"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">📥 다운로드 · 설치</b><button onclick="dlOpen(0)">✖</button></div><div id="dlc" style="display:flex;flex-direction:column;gap:10px"></div></div></div>
+<div id="invp" class="modal" hidden><div class="card" id="invc"></div></div>
+<div id="setp" hidden onclick="if(event.target===this)setOpen(0)"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">⚙ 설정</b><button onclick="setOpen(0)">✖</button></div><div id="setb"></div><button class="help" onclick="setOpen(0)">닫기</button></div></div>
 <div class="wrap">
  <h1>♟ 체스</h1>
  <div id="menu" class="menu">
@@ -780,44 +118,44 @@ button:disabled{opacity:.45;cursor:not-allowed}
    <button class="tile" onclick="frOpen()"><b>🤝 친구</b><span>코드로 추가 · 대결 신청</span></button>
    <button id="bnt" class="tile" onclick="netOpen()"><b>🔗 코드로 대결</b><span>친구와 실시간 대국</span></button>
    <button class="tile wide" onclick="dlOpen(1)"><b>📥 다운로드 · 설치</b><span>앱으로 설치 · 오프라인 파일 (안드로이드·윈도우·크롬북)</span></button>
-   <button id="bk" class="tile wide" onclick="backEd()" hidden="">← 배치 화면으로</button>
+   <button id="bk" class="tile wide" onclick="backEd()" hidden>← 배치 화면으로</button>
   </div>
-  <div id="m8c" class="menu" hidden=""><p class="sub">📊 ELO 측정하기</p><div id="elc"><p class="sub">AI 12단계(ELO 300~4000)와 차례로 대결해요.<br>이기면 다음 단계, 지거나 비기면 측정이 끝나요.<br>무르기·힌트·새 게임 없이 <b>한 번만</b> 도전해요.<br><small>※ ELO는 엔진 강도 기준의 대략적인 수치예요. 높은 단계일수록 AI가 오래 생각해요.</small></p><div class="eltc"><div style="font-size:36px">🥚</div><b style="font-size:24px">ELO 450</b><div>입문 등급 · 1단계 클리어 · 2026. 12. 26.</div></div></div><button class="help" id="elg" onclick="startElt()">↻ 다시 측정</button><button onclick="scr(0)">← 뒤로</button></div>
-  <div id="m9c" class="menu" hidden=""><p class="sub">🏆 랭킹</p><p class="sub" id="rkn">이 기기의 계정과 추가한 친구가 ELO 순서로 표시돼요</p><div id="rkl" class="menu" style="margin-top:0"><div class="rk"><b class="n">🥇</b><img class="av" style="width:36px;height:36px" src="data:image/jpeg;base64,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"><div style="flex:1;min-width:0"><b>Chess_Create</b> <small style="color:var(--mut)">나</small></div><div style="text-align:right"><small>미측정</small></div></div></div><button class="help" id="rkb" onclick="accOpen(1)" hidden="">👤 로그인하고 랭킹에 등록</button><button onclick="scr(0)">← 뒤로</button></div>
-  <div id="m10c" class="menu" hidden=""><p class="sub">👥 친구 · 내 코드 <b id="frc" style="color:var(--fg)"></b></p><div style="display:flex;gap:8px"><input id="frin" type="text" maxlength="12" placeholder="친구 코드 (12자리)" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="help" onclick="frAdd()">추가</button></div><div id="frl" class="menu" style="margin-top:0"></div><button onclick="frRefresh()">🔄 접속 상태 새로고침</button><button onclick="scr(0)">← 뒤로</button></div>
-  <div id="m7c" class="menu" hidden=""><p class="sub" id="nth">👥 친구와 대결</p>
+  <div id="m8c" class="menu" hidden><p class="sub">📊 ELO 측정하기</p><div id="elc"></div><button class="help" id="elg" onclick="startElt()">▶ 측정 시작</button><button onclick="scr(0)">← 뒤로</button></div>
+  <div id="m9c" class="menu" hidden><p class="sub">🏆 랭킹</p><p class="sub" id="rkn"></p><div id="rkl" class="menu" style="margin-top:0"></div><button class="help" id="rkb" onclick="accOpen(1)">👤 로그인하고 랭킹에 등록</button><button onclick="scr(0)">← 뒤로</button></div>
+  <div id="m10c" class="menu" hidden><p class="sub">👥 친구 · 내 코드 <b id="frc" style="color:var(--fg)"></b></p><div style="display:flex;gap:8px"><input id="frin" type="text" inputmode="numeric" maxlength="4" placeholder="친구 코드 (숫자 4자리)" autocomplete="off" spellcheck="false"><button class="help" onclick="frAdd()">추가</button></div><div id="frl" class="menu" style="margin-top:0"></div><button onclick="frRefresh()">🔄 접속 상태 새로고침</button><button onclick="scr(0)">← 뒤로</button></div>
+  <div id="m7c" class="menu" hidden><p class="sub" id="nth">👥 친구와 대결</p>
    <div id="n0" class="menu" style="margin-top:0"><button class="opt" onclick="netHost()"><b>방 만들기 (내가 백)</b><span>초대 코드를 만들어 친구에게 보내요</span></button><button class="opt" onclick="netJoinUI()"><b>초대 코드로 참가 (내가 흑)</b><span>친구가 보낸 코드를 붙여넣어요</span></button></div>
-   <div id="n1" class="menu" style="margin-top:0" hidden=""><p class="sub" id="nmsg"></p><textarea id="nta" rows="4" spellcheck="false"></textarea><div class="bar"><button onclick="copyId('nta')">📋 복사</button><button id="nlk" onclick="netLink()">🔗 링크 복사</button></div><textarea id="ntb" rows="4" spellcheck="false"></textarea><div class="bar"><button onclick="copyId('ntb')">📋 복사</button></div><button class="help" id="ngo" onclick="netGo()">연결</button></div>
+   <div id="n1" class="menu" style="margin-top:0" hidden><p class="sub" id="nmsg"></p><textarea id="nta" rows="4" spellcheck="false"></textarea><div class="bar"><button onclick="copyId('nta')">📋 복사</button><button id="nlk" onclick="netLink()">🔗 링크 복사</button></div><textarea id="ntb" rows="4" spellcheck="false"></textarea><div class="bar"><button onclick="copyId('ntb')">📋 복사</button></div><button class="help" id="ngo" onclick="netGo()">연결</button></div>
    <button onclick="netClose();scr(0)">← 뒤로</button></div>
-  <div id="m6c" class="menu" hidden=""><p class="sub" id="rgh">퍼즐 등록</p><p class="sub">① 정답 입력: 혼자서 또는 AI와 대국하며 직접 체크메이트를 만들어 보세요<br>② 수 입력: 체크메이트를 만들면 몇 수인지 적고 등록해요<br>체크메이트가 아닌 퍼즐은 중간에 ✔ 완료를 눌러 등록해요</p><button class="help" onclick="rgGo(0)">✍ 혼자서 정답 입력</button><button class="help" onclick="rgGo(1)">🤖 AI와 정답 입력</button><p class="sub">혼자서: 백과 흑을 모두 직접 두며 정답을 입력해요. AI와: AI와 대국하며 정답을 입력해요.<br>체크메이트를 만들면 수를 입력하고 퍼즐로 등록돼요.</p><button onclick="scr(3)">← 취소</button></div>
-  <div id="m5c" class="menu" hidden=""><div id="pzt" class="chips"></div><p class="sub" id="pzh"></p><div id="pzl" class="pzg"></div><div class="bar" hidden=""><button id="pzp" onclick="pzMove(-1)">◀</button><span id="pzn" class="sub"></span><button onclick="pzMove(1)">▶</button></div><button id="pzd" onclick="pzDel=!pzDel;renderPuz()">🗑 삭제 모드</button><button onclick="scr(0)">← 뒤로</button></div>
-  <div id="m4c" class="menu" hidden=""><p class="sub">저장된 항목</p><button id="spz" onclick="openPuz()">⭐ 퍼즐 칸 열기</button><div id="svl" class="menu" style="margin-top:0"></div><button onclick="closeSaves()">← 뒤로</button></div>
-  <div id="m3c" class="menu" hidden=""><p class="sub" id="m3t">AI 난이도 (ELO)</p><div id="chips" class="chips"></div><input id="rng" type="range" min="100" max="4000" step="50" value="1000" oninput="setElo(+this.value)"><div id="elol" style="text-align:center;font-weight:600"></div><button class="help" onclick="go3()">시작</button><button onclick="scr(w3===3?5:w3===2?4:w3?0:1)">← 뒤로</button></div>
-  <div id="m2c" class="menu" hidden="">
+  <div id="m6c" class="menu" hidden><p class="sub" id="rgh">퍼즐 등록</p><p class="sub">① 정답 입력: 혼자서 또는 AI와 대국하며 직접 체크메이트를 만들어 보세요<br>② 수 입력: 체크메이트를 만들면 몇 수인지 적고 등록해요<br>체크메이트가 아닌 퍼즐은 중간에 ✔ 완료를 눌러 등록해요</p><button class="help" onclick="rgGo(0)">✍ 혼자서 정답 입력</button><button class="help" onclick="rgGo(1)">🤖 AI와 정답 입력</button><p class="sub">혼자서: 백과 흑을 모두 직접 두며 정답을 입력해요. AI와: AI와 대국하며 정답을 입력해요.<br>체크메이트를 만들면 수를 입력하고 퍼즐로 등록돼요.</p><button onclick="scr(3)">← 취소</button></div>
+  <div id="m5c" class="menu" hidden><div id="pzt" class="chips"></div><p class="sub" id="pzh"></p><div id="pzl" class="pzg"></div><div class="bar" hidden><button id="pzp" onclick="pzMove(-1)">◀</button><span id="pzn" class="sub"></span><button onclick="pzMove(1)">▶</button></div><button id="pzd" onclick="pzDel=!pzDel;renderPuz()">🗑 삭제 모드</button><button onclick="scr(0)">← 뒤로</button></div>
+  <div id="m4c" class="menu" hidden><p class="sub">저장된 항목</p><button id="spz" onclick="openPuz()">⭐ 퍼즐 칸 열기</button><div id="svl" class="menu" style="margin-top:0"></div><button onclick="closeSaves()">← 뒤로</button></div>
+  <div id="m3c" class="menu" hidden><p class="sub" id="m3t">AI 난이도 (ELO)</p><div id="chips" class="chips"></div><input id="rng" type="range" min="100" max="4000" step="50" value="1000" oninput="setElo(+this.value)"><div id="elol" style="text-align:center;font-weight:600"></div><button class="help" onclick="go3()">시작</button><button onclick="scr(w3===3?5:w3===2?4:w3?0:1)">← 뒤로</button></div>
+  <div id="m2c" class="menu" hidden>
    <button class="opt" onclick="setHelp(true)"><b>도움 받기</b><span>버튼을 누르면 다음에 두면 유리한 수를 알려줘요</span></button>
    <button class="opt" onclick="setHelp(false)"><b>알아서 하기</b><span>도움 없이 AI와 실력으로 겨뤄요</span></button>
    <button onclick="m2(false)">← 뒤로</button>
   </div>
  </div>
- <div id="game" class="menu" hidden="">
-  <div id="status">📊 ELO 측정 4/12 · 내 차례 (흑)</div>
-   <div id="cap"><div>⚪ <span class="pc b ic"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="8.5" r="2.4"></circle><path d="M22.5 11c-4.5 3-7 6.5-7 10.5 0 2.5 1.5 4.3 3.5 5.2h7c2-.9 3.5-2.7 3.5-5.2 0-4-2.5-7.5-7-10.5z"></path><ellipse cx="22.5" cy="29" rx="8" ry="2.3"></ellipse><path d="M17.5 30.5h10l2.5 5h-15z"></path><rect x="11" y="35.5" width="23" height="4.5" rx="2"></rect><path d="M24 15l-3.5 5.5" fill="none" stroke="currentColor"></path></g></svg></span><span class="pc b ic"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="8.5" r="2.4"></circle><path d="M22.5 11c-4.5 3-7 6.5-7 10.5 0 2.5 1.5 4.3 3.5 5.2h7c2-.9 3.5-2.7 3.5-5.2 0-4-2.5-7.5-7-10.5z"></path><ellipse cx="22.5" cy="29" rx="8" ry="2.3"></ellipse><path d="M17.5 30.5h10l2.5 5h-15z"></path><rect x="11" y="35.5" width="23" height="4.5" rx="2"></rect><path d="M24 15l-3.5 5.5" fill="none" stroke="currentColor"></path></g></svg></span><span class="pc b ic"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div>⚫ <span class="pc w ic"><svg viewBox="0 0 45 45"><g><path d="M11.5 15V9h5v2.5H20V9h5v2.5h3.5V9h5v6z"></path><path d="M14.2 15h16.6l-1.4 4.8 1.2 13.7H14.4l1.2-13.7z"></path><rect x="10.5" y="33.5" width="24" height="6" rx="2"></rect><path d="M15.6 19.8h13.8" fill="none" stroke="currentColor"></path></g></svg></span><span class="pc w ic"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="8.5" r="2.4"></circle><path d="M22.5 11c-4.5 3-7 6.5-7 10.5 0 2.5 1.5 4.3 3.5 5.2h7c2-.9 3.5-2.7 3.5-5.2 0-4-2.5-7.5-7-10.5z"></path><ellipse cx="22.5" cy="29" rx="8" ry="2.3"></ellipse><path d="M17.5 30.5h10l2.5 5h-15z"></path><rect x="11" y="35.5" width="23" height="4.5" rx="2"></rect><path d="M24 15l-3.5 5.5" fill="none" stroke="currentColor"></path></g></svg></span><span class="pc w ic"><svg viewBox="0 0 45 45"><g><path d="M12 36C12 30 13 26 17 22.5L13.2 21.3C11 20.6 9.8 18.6 10.6 16.6L15.6 10.2C16.6 8.9 18 8.3 19.4 8.2L20.6 4.5L24.2 7.4C32.5 9.6 35.5 20 33.8 36Z"></path><rect x="10.5" y="35.5" width="25" height="4.5" rx="2"></rect><circle cx="17.4" cy="13.6" r="1.2" fill="currentColor" stroke="none"></circle><circle cx="12.2" cy="18" r=".8" fill="currentColor" stroke="none"></circle><path d="M24.5 10.5c4 2 6.5 6 7 12M17 22.5c2-.6 4-2 4.6-4.4" fill="none" stroke="currentColor"></path></g></svg></span><span class="pc w ic"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span><span class="pc w ic"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span> +6</div></div>
-  <div id="bw"><div id="board"><div class="sq l last" onclick="clk(63)"><span class="co r">1</span><span class="pc w"><svg viewBox="0 0 45 45"><g><path d="M22.5 12c-7.5 0-12 4-12 9.5 0 3.5 2 6.5 5 8h14c3-1.5 5-4.5 5-8 0-5.5-4.5-9.5-12-9.5z"></path><path d="M15.5 29.5c4-1.2 10-1.2 14 0l2 4.5c-6-2-12-2-18 0z"></path><rect x="11" y="34" width="23" height="5.5" rx="2"></rect><path d="M22.5 3v9M18.5 6.8h8" fill="none" stroke="currentColor" stroke-width="2.6"></path><path d="M13 24c6 1.8 13 1.8 19 0" fill="none" stroke="currentColor"></path></g></svg></span></div><div class="sq d last" onclick="clk(62)"></div><div class="sq l" onclick="clk(61)"><span class="pc w"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="8.5" r="2.4"></circle><path d="M22.5 11c-4.5 3-7 6.5-7 10.5 0 2.5 1.5 4.3 3.5 5.2h7c2-.9 3.5-2.7 3.5-5.2 0-4-2.5-7.5-7-10.5z"></path><ellipse cx="22.5" cy="29" rx="8" ry="2.3"></ellipse><path d="M17.5 30.5h10l2.5 5h-15z"></path><rect x="11" y="35.5" width="23" height="4.5" rx="2"></rect><path d="M24 15l-3.5 5.5" fill="none" stroke="currentColor"></path></g></svg></span></div><div class="sq d" onclick="clk(60)"></div><div class="sq l" onclick="clk(59)"><span class="pc w"><svg viewBox="0 0 45 45"><g><path d="M10.5 13.5L15 30H30L34.5 13.5L31.5 21L28.5 11L25.5 20.5L22.5 10L19.5 20.5L16.5 11L13.5 21Z"></path><circle cx="10.5" cy="12.5" r="2"></circle><circle cx="16.5" cy="9.5" r="2"></circle><circle cx="22.5" cy="8" r="2"></circle><circle cx="28.5" cy="9.5" r="2"></circle><circle cx="34.5" cy="12.5" r="2"></circle><path d="M15 30c4.5-1.3 10.5-1.3 15 0l1.5 4c-5.5-1.8-12.5-1.8-18 0z"></path><rect x="11" y="34" width="23" height="5.5" rx="2"></rect></g></svg></span></div><div class="sq d" onclick="clk(58)"></div><div class="sq l" onclick="clk(57)"></div><div class="sq d" onclick="clk(56)"><span class="pc w"><svg viewBox="0 0 45 45"><g><path d="M11.5 15V9h5v2.5H20V9h5v2.5h3.5V9h5v6z"></path><path d="M14.2 15h16.6l-1.4 4.8 1.2 13.7H14.4l1.2-13.7z"></path><rect x="10.5" y="33.5" width="24" height="6" rx="2"></rect><path d="M15.6 19.8h13.8" fill="none" stroke="currentColor"></path></g></svg></span></div><div class="sq d" onclick="clk(55)"><span class="co r">2</span><span class="pc w"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq l" onclick="clk(54)"></div><div class="sq d" onclick="clk(53)"></div><div class="sq l" onclick="clk(52)"><span class="pc w"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq d" onclick="clk(51)"></div><div class="sq l" onclick="clk(50)"></div><div class="sq d" onclick="clk(49)"><span class="pc w"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq l" onclick="clk(48)"></div><div class="sq l" onclick="clk(47)"><span class="co r">3</span></div><div class="sq d" onclick="clk(46)"></div><div class="sq l" onclick="clk(45)"></div><div class="sq d" onclick="clk(44)"></div><div class="sq l" onclick="clk(43)"><span class="pc w"><svg viewBox="0 0 45 45"><g><path d="M12 36C12 30 13 26 17 22.5L13.2 21.3C11 20.6 9.8 18.6 10.6 16.6L15.6 10.2C16.6 8.9 18 8.3 19.4 8.2L20.6 4.5L24.2 7.4C32.5 9.6 35.5 20 33.8 36Z"></path><rect x="10.5" y="35.5" width="25" height="4.5" rx="2"></rect><circle cx="17.4" cy="13.6" r="1.2" fill="currentColor" stroke="none"></circle><circle cx="12.2" cy="18" r=".8" fill="currentColor" stroke="none"></circle><path d="M24.5 10.5c4 2 6.5 6 7 12M17 22.5c2-.6 4-2 4.6-4.4" fill="none" stroke="currentColor"></path></g></svg></span></div><div class="sq d" onclick="clk(42)"></div><div class="sq l" onclick="clk(41)"></div><div class="sq d" onclick="clk(40)"><span class="pc w"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq d" onclick="clk(39)"><span class="co r">4</span></div><div class="sq l" onclick="clk(38)"></div><div class="sq d" onclick="clk(37)"></div><div class="sq l" onclick="clk(36)"><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M12 36C12 30 13 26 17 22.5L13.2 21.3C11 20.6 9.8 18.6 10.6 16.6L15.6 10.2C16.6 8.9 18 8.3 19.4 8.2L20.6 4.5L24.2 7.4C32.5 9.6 35.5 20 33.8 36Z"></path><rect x="10.5" y="35.5" width="25" height="4.5" rx="2"></rect><circle cx="17.4" cy="13.6" r="1.2" fill="currentColor" stroke="none"></circle><circle cx="12.2" cy="18" r=".8" fill="currentColor" stroke="none"></circle><path d="M24.5 10.5c4 2 6.5 6 7 12M17 22.5c2-.6 4-2 4.6-4.4" fill="none" stroke="currentColor"></path></g></svg></span></div><div class="sq d" onclick="clk(35)"></div><div class="sq l" onclick="clk(34)"><span class="pc w"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq d" onclick="clk(33)"></div><div class="sq l" onclick="clk(32)"></div><div class="sq l" onclick="clk(31)"><span class="co r">5</span></div><div class="sq d" onclick="clk(30)"><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M10.5 13.5L15 30H30L34.5 13.5L31.5 21L28.5 11L25.5 20.5L22.5 10L19.5 20.5L16.5 11L13.5 21Z"></path><circle cx="10.5" cy="12.5" r="2"></circle><circle cx="16.5" cy="9.5" r="2"></circle><circle cx="22.5" cy="8" r="2"></circle><circle cx="28.5" cy="9.5" r="2"></circle><circle cx="34.5" cy="12.5" r="2"></circle><path d="M15 30c4.5-1.3 10.5-1.3 15 0l1.5 4c-5.5-1.8-12.5-1.8-18 0z"></path><rect x="11" y="34" width="23" height="5.5" rx="2"></rect></g></svg></span></div><div class="sq l" onclick="clk(29)"></div><div class="sq d" onclick="clk(28)"><span class="pc b"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq l" onclick="clk(27)"></div><div class="sq d" onclick="clk(26)"><span class="pc w"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq l" onclick="clk(25)"></div><div class="sq d" onclick="clk(24)"></div><div class="sq d" onclick="clk(23)"><span class="co r">6</span></div><div class="sq l" onclick="clk(22)"></div><div class="sq d" onclick="clk(21)"></div><div class="sq l" onclick="clk(20)"></div><div class="sq d" onclick="clk(19)"></div><div class="sq l" onclick="clk(18)"><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M12 36C12 30 13 26 17 22.5L13.2 21.3C11 20.6 9.8 18.6 10.6 16.6L15.6 10.2C16.6 8.9 18 8.3 19.4 8.2L20.6 4.5L24.2 7.4C32.5 9.6 35.5 20 33.8 36Z"></path><rect x="10.5" y="35.5" width="25" height="4.5" rx="2"></rect><circle cx="17.4" cy="13.6" r="1.2" fill="currentColor" stroke="none"></circle><circle cx="12.2" cy="18" r=".8" fill="currentColor" stroke="none"></circle><path d="M24.5 10.5c4 2 6.5 6 7 12M17 22.5c2-.6 4-2 4.6-4.4" fill="none" stroke="currentColor"></path></g></svg></span></div><div class="sq d" onclick="clk(17)"></div><div class="sq l" onclick="clk(16)"></div><div class="sq l" onclick="clk(15)"><span class="co r">7</span><span class="pc b"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq d" onclick="clk(14)"><span class="pc b"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq l" onclick="clk(13)"><span class="pc b"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq d" onclick="clk(12)"></div><div class="sq l" onclick="clk(11)"></div><div class="sq d" onclick="clk(10)"><span class="pc b"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq l" onclick="clk(9)"><span class="pc b"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq d" onclick="clk(8)"><span class="pc b"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="12" r="5"></circle><path d="M22.5 17.5c-3 0-5 2-5 4.5 0 1.6.8 2.9 2 3.8-3.4 1.5-6 4.6-6 9.2h18c0-4.6-2.6-7.7-6-9.2 1.2-.9 2-2.2 2-3.8 0-2.5-2-4.5-5-4.5z"></path><rect x="10.5" y="34.5" width="24" height="5" rx="2"></rect></g></svg></span></div><div class="sq d" onclick="clk(7)"><span class="co r">8</span><span class="co f">h</span><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M11.5 15V9h5v2.5H20V9h5v2.5h3.5V9h5v6z"></path><path d="M14.2 15h16.6l-1.4 4.8 1.2 13.7H14.4l1.2-13.7z"></path><rect x="10.5" y="33.5" width="24" height="6" rx="2"></rect><path d="M15.6 19.8h13.8" fill="none" stroke="currentColor"></path></g></svg></span></div><div class="sq l" onclick="clk(6)"><span class="co f">g</span></div><div class="sq d" onclick="clk(5)"><span class="co f">f</span></div><div class="sq l" onclick="clk(4)"><span class="co f">e</span><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M22.5 12c-7.5 0-12 4-12 9.5 0 3.5 2 6.5 5 8h14c3-1.5 5-4.5 5-8 0-5.5-4.5-9.5-12-9.5z"></path><path d="M15.5 29.5c4-1.2 10-1.2 14 0l2 4.5c-6-2-12-2-18 0z"></path><rect x="11" y="34" width="23" height="5.5" rx="2"></rect><path d="M22.5 3v9M18.5 6.8h8" fill="none" stroke="currentColor" stroke-width="2.6"></path><path d="M13 24c6 1.8 13 1.8 19 0" fill="none" stroke="currentColor"></path></g></svg></span></div><div class="sq d" onclick="clk(3)"><span class="co f">d</span></div><div class="sq l" onclick="clk(2)"><span class="co f">c</span></div><div class="sq d" onclick="clk(1)"><span class="co f">b</span></div><div class="sq l" onclick="clk(0)"><span class="co f">a</span><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M11.5 15V9h5v2.5H20V9h5v2.5h3.5V9h5v6z"></path><path d="M14.2 15h16.6l-1.4 4.8 1.2 13.7H14.4l1.2-13.7z"></path><rect x="10.5" y="33.5" width="24" height="6" rx="2"></rect><path d="M15.6 19.8h13.8" fill="none" stroke="currentColor"></path></g></svg></span></div></div></div>
-  <div id="ann" hidden=""></div><div id="mvin" class="bar"><input id="mvt" type="text" placeholder="수 입력 (예: d4, Nf3, O-O)" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="if(event.key==='Enter')typed()"><button class="help" onclick="typed()">이동</button></div><div id="promo" class="chips" hidden=""><button class="pk" data-q="Q" onclick="doPromo(this.dataset.q)"><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M10.5 13.5L15 30H30L34.5 13.5L31.5 21L28.5 11L25.5 20.5L22.5 10L19.5 20.5L16.5 11L13.5 21Z"></path><circle cx="10.5" cy="12.5" r="2"></circle><circle cx="16.5" cy="9.5" r="2"></circle><circle cx="22.5" cy="8" r="2"></circle><circle cx="28.5" cy="9.5" r="2"></circle><circle cx="34.5" cy="12.5" r="2"></circle><path d="M15 30c4.5-1.3 10.5-1.3 15 0l1.5 4c-5.5-1.8-12.5-1.8-18 0z"></path><rect x="11" y="34" width="23" height="5.5" rx="2"></rect></g></svg></span><small>퀸</small></button><button class="pk" data-q="R" onclick="doPromo(this.dataset.q)"><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M11.5 15V9h5v2.5H20V9h5v2.5h3.5V9h5v6z"></path><path d="M14.2 15h16.6l-1.4 4.8 1.2 13.7H14.4l1.2-13.7z"></path><rect x="10.5" y="33.5" width="24" height="6" rx="2"></rect><path d="M15.6 19.8h13.8" fill="none" stroke="currentColor"></path></g></svg></span><small>룩</small></button><button class="pk" data-q="B" onclick="doPromo(this.dataset.q)"><span class="pc b"><svg viewBox="0 0 45 45"><g><circle cx="22.5" cy="8.5" r="2.4"></circle><path d="M22.5 11c-4.5 3-7 6.5-7 10.5 0 2.5 1.5 4.3 3.5 5.2h7c2-.9 3.5-2.7 3.5-5.2 0-4-2.5-7.5-7-10.5z"></path><ellipse cx="22.5" cy="29" rx="8" ry="2.3"></ellipse><path d="M17.5 30.5h10l2.5 5h-15z"></path><rect x="11" y="35.5" width="23" height="4.5" rx="2"></rect><path d="M24 15l-3.5 5.5" fill="none" stroke="currentColor"></path></g></svg></span><small>비숍</small></button><button class="pk" data-q="N" onclick="doPromo(this.dataset.q)"><span class="pc b"><svg viewBox="0 0 45 45"><g><path d="M12 36C12 30 13 26 17 22.5L13.2 21.3C11 20.6 9.8 18.6 10.6 16.6L15.6 10.2C16.6 8.9 18 8.3 19.4 8.2L20.6 4.5L24.2 7.4C32.5 9.6 35.5 20 33.8 36Z"></path><rect x="10.5" y="35.5" width="25" height="4.5" rx="2"></rect><circle cx="17.4" cy="13.6" r="1.2" fill="currentColor" stroke="none"></circle><circle cx="12.2" cy="18" r=".8" fill="currentColor" stroke="none"></circle><path d="M24.5 10.5c4 2 6.5 6 7 12M17 22.5c2-.6 4-2 4.6-4.4" fill="none" stroke="currentColor"></path></g></svg></span><small>나이트</small></button><button onclick="pend=[];render()">취소</button></div><div id="epick" class="chips" hidden=""></div><div id="hint" hidden=""></div><div id="rgp" class="chips" hidden=""><p class="sub" id="rgl" style="width:100%"></p><input id="rgd" type="text" maxlength="30" placeholder="퍼즐 설명 (선택, 예: 백이 기물을 따내세요)" style="flex:1 1 100%"><input id="rgn" type="number" inputmode="numeric" min="1" max="99" placeholder="수" style="flex:0 0 90px"><span>수</span><button class="help" onclick="rgSave()">✔ 등록</button><button onclick="rgNo()">취소</button></div><div id="eltp" class="chips" hidden=""><p class="sub" id="eltl" style="width:100%">승리! 🎉 다음 단계: AI 1200</p><button class="help" id="eltb" onclick="eltNext()">다음 판 ▶</button></div><div id="rv" hidden=""></div><div id="mvs"><span><i>1.</i> <a data-i="0" onclick="viewAt(+this.dataset.i)">a3</a> <a data-i="1" onclick="viewAt(+this.dataset.i)">e5</a></span><span><i>2.</i> <a data-i="2" onclick="viewAt(+this.dataset.i)">Nh3</a> <a data-i="3" onclick="viewAt(+this.dataset.i)">d5</a></span><span><i>3.</i> <a data-i="4" onclick="viewAt(+this.dataset.i)">Nc3</a> <a data-i="5" onclick="viewAt(+this.dataset.i)">Nf6</a></span><span><i>4.</i> <a data-i="6" onclick="viewAt(+this.dataset.i)">Na2</a> <a data-i="7" onclick="viewAt(+this.dataset.i)">Nc6</a></span><span><i>5.</i> <a data-i="8" onclick="viewAt(+this.dataset.i)">c3</a> <a data-i="9" onclick="viewAt(+this.dataset.i)">Bc5</a></span><span><i>6.</i> <a data-i="10" onclick="viewAt(+this.dataset.i)">c4</a> <a data-i="11" onclick="viewAt(+this.dataset.i)">Bxh3</a></span><span><i>7.</i> <a data-i="12" onclick="viewAt(+this.dataset.i)">d4</a> <a data-i="13" onclick="viewAt(+this.dataset.i)">Bxg2</a></span><span><i>8.</i> <a data-i="14" onclick="viewAt(+this.dataset.i)">Be3</a> <a data-i="15" onclick="viewAt(+this.dataset.i)">Bxh1</a></span><span><i>9.</i> <a data-i="16" onclick="viewAt(+this.dataset.i)">dxc5</a> <a data-i="17" onclick="viewAt(+this.dataset.i)">d4</a></span><span><i>10.</i> <a data-i="18" onclick="viewAt(+this.dataset.i)">Nc1</a> <a data-i="19" onclick="viewAt(+this.dataset.i)">dxe3</a></span><span><i>11.</i> <a data-i="20" onclick="viewAt(+this.dataset.i)">Nd3</a> <a data-i="21" onclick="viewAt(+this.dataset.i)">exf2+</a></span><span><i>12.</i> <a data-i="22" onclick="viewAt(+this.dataset.i)">Kxf2</a> <a data-i="23" onclick="viewAt(+this.dataset.i)">Ne4+</a></span><span><i>13.</i> <a data-i="24" onclick="viewAt(+this.dataset.i)">Kg1</a> <a data-i="25" onclick="viewAt(+this.dataset.i)">Qg5+</a></span><span><i>14.</i> <a data-i="26" onclick="viewAt(+this.dataset.i)">Kxh1</a></span></div>
-  <div id="ebar" class="bar" hidden=""><button onclick="eDel()">🗑 삭제</button><button id="eturn" onclick="eTurn()">선공: 백</button><button onclick="eReset(0)">비우기</button><button onclick="eReset(1)">기본 배치</button><button onclick="saveEd()">💾 저장</button><button onclick="openSaves(1)">📂 불러오기</button><button class="help" onclick="eStart()">▶ 시작</button><button onclick="toMenu()">메뉴</button></div>
+ <div id="game" class="menu" hidden>
+  <div id="status"></div>
+   <div id="cap" hidden></div>
+  <div id="bw"><div id="board"></div></div>
+  <div id="ann" hidden></div><div id="mvin" class="bar"><input id="mvt" type="text" placeholder="수 입력 (예: d4, Nf3, O-O)" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="if(event.key==='Enter')typed()"><button class="help" onclick="typed()">이동</button></div><div id="promo" class="chips" hidden></div><div id="epick" class="chips" hidden></div><div id="hint" hidden></div><div id="rgp" class="chips" hidden><p class="sub" id="rgl" style="width:100%"></p><input id="rgd" type="text" maxlength="30" placeholder="퍼즐 설명 (선택, 예: 백이 기물을 따내세요)" style="flex:1 1 100%"><input id="rgn" type="number" inputmode="numeric" min="1" max="99" placeholder="수" style="flex:0 0 90px"><span>수</span><button class="help" onclick="rgSave()">✔ 등록</button><button onclick="rgNo()">취소</button></div><div id="eltp" class="chips" hidden><p class="sub" id="eltl" style="width:100%"></p><button class="help" id="eltb" onclick="eltNext()">다음 판 ▶</button></div><div id="rv" hidden></div><div id="mvs" hidden></div>
+  <div id="ebar" class="bar" hidden><button onclick="eDel()">🗑 삭제</button><button id="eturn" onclick="eTurn()">선공: 백</button><button onclick="eReset(0)">비우기</button><button onclick="eReset(1)">기본 배치</button><button onclick="saveEd()">💾 저장</button><button onclick="openSaves(1)">📂 불러오기</button><button class="help" onclick="eStart()">▶ 시작</button><button onclick="toMenu()">메뉴</button></div>
   <div class="bar">
-   <button id="pbtn" onclick="openPuz()" hidden="">🧩 퍼즐 목록</button>
-   <button id="dbtn" class="help" onclick="regDone()" hidden="">✔ 완료</button>
-   <button id="nbtn" class="help" onclick="nextW()" hidden="">▶ 다음 수</button>
-   <button id="abtn" onclick="toggleAuto()" hidden="">⏩ 자동</button>
-   <button id="hbtn" class="help" onclick="getHint()" hidden="">💡 도움 받기</button>
-   <button id="ubtn" onclick="undo()" hidden="">↩ 무르기</button>
-   <button id="svbtn" onclick="saveGame()" hidden="">💾 저장</button>
+   <button id="pbtn" onclick="openPuz()" hidden>🧩 퍼즐 목록</button>
+   <button id="dbtn" class="help" onclick="regDone()" hidden>✔ 완료</button>
+   <button id="nbtn" class="help" onclick="nextW()" hidden>▶ 다음 수</button>
+   <button id="abtn" onclick="toggleAuto()" hidden>⏩ 자동</button>
+   <button id="hbtn" class="help" onclick="getHint()">💡 도움 받기</button>
+   <button id="ubtn" onclick="undo()">↩ 무르기</button>
+   <button id="svbtn" onclick="saveGame()">💾 저장</button>
    <button id="mbtn" onclick="toggleMv()">📜 기보</button>
    <button onclick="flipBd()">🔄 뒤집기</button>
    <button id="rbtn" onclick="resign()">🏳 기권</button>
    <button onclick="copyPgn()">📋 PGN</button>
-   <button id="ngbtn" onclick="newGame()" hidden="">새 게임</button>
+   <button id="ngbtn" onclick="newGame()">새 게임</button>
    <button onclick="toMenu()">메뉴</button>
   </div>
   <p class="sub" id="note">폰이 끝줄에 도달하면 승급할 기물을 직접 고를 수 있습니다</p>
@@ -1364,6 +702,7 @@ function accs(){return lsGet(AK,{})}
 function curId(){try{return sessionStorage.getItem('chess.as')||localStorage.getItem(SESS)||''}catch(e){return''}}
 function me(){return accs()[curId()]||null}
 function saveMe(u){const a=accs();a[u.id]=u;lsSet(AK,a)}
+function ncode(){return String(crypto.getRandomValues(new Uint32Array(1))[0]%10000).padStart(4,'0')}
 function rcode(n){const c='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789',a=new Uint8Array(n);crypto.getRandomValues(a);return[...a].map(x=>c[x%62]).join('')}
 async function hpw(pw,salt){try{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(salt+':'+pw));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}catch(e){let h=5381;for(const ch of salt+':'+pw)h=((h*33)^ch.charCodeAt(0))>>>0;return'f'+h.toString(16)}}
 function avh(u,sz){const src=u&&(u.photo||u.av);return src?`<img class='av' style='width:${sz}px;height:${sz}px' src='${src}'>`:`<span class='av' style='width:${sz}px;height:${sz}px;font-size:${Math.round(sz*.5)}px'>😀</span>`}
@@ -1372,14 +711,14 @@ function accOpen(o){$('accp').hidden=!o;if(o)drawAcc()}
 function drawAcc(){const u=me(),C=$('accc');$('acct').textContent=u?'👤 내 프로필':'👤 계정';
  if(!u){C.innerHTML=`<div class='chips'><button class='${accTab?'':'on'}' onclick='accTab=0;drawAcc()'>로그인</button><button class='${accTab?'on':''}' onclick='accTab=1;drawAcc()'>회원가입</button></div><input id='aid' type='text' placeholder='아이디' maxlength='16' autocomplete='username' autocapitalize='off' style='flex:none;width:100%'><input id='apw' type='password' placeholder='비밀번호' autocomplete='${accTab?'new-password':'current-password'}' style='flex:none;width:100%'>${accTab?`<input id='apw2' type='password' placeholder='비밀번호 확인' autocomplete='new-password' style='flex:none;width:100%'>`:''}<button class='help' onclick='${accTab?'doSignup()':'doLogin()'}'>${accTab?'가입하고 로그인':'로그인'}</button><p class='sub' id='accm'></p><p class='sub'>계정은 이 기기에 저장되고, 로그인하면 같은 기기에서는 계속 유지돼요.</p>`;return}
  const g=grade(u.elo||0);
- C.innerHTML=`<label style='align-self:center;cursor:pointer;text-align:center'>${avh(u,84)}<input id='pfile' type='file' accept='image/*' hidden onchange='setPhoto(this)'><div class='sub'>사진을 눌러 변경</div></label><div style='display:flex;gap:8px'><input id='pnm' type='text' maxlength='12' value='${esc(u.name)}' placeholder='이름'><button onclick='saveName()'>저장</button></div><div class='sub' style='text-align:center'>내 코드 <b style='font-size:16px;letter-spacing:1px;color:var(--fg)'>${u.code}</b> <button data-c='${u.code}' onclick='copyStr(this.dataset.c)' style='padding:2px 10px;font-size:12px'>복사</button><br>친구가 이 코드로 나를 추가할 수 있어요</div><div style='text-align:center'>${u.elo?g[1]+' ELO '+u.elo+' · '+g[2]:'ELO 미측정 (📊 ELO 측정하기)'}</div><button onclick='doLogout()'>로그아웃</button>`}
+ C.innerHTML=`<label style='align-self:center;cursor:pointer;text-align:center'>${avh(u,84)}<input id='pfile' type='file' accept='image/*' hidden onchange='setPhoto(this)'><div class='sub'>사진을 눌러 변경</div></label><div style='display:flex;gap:8px'><input id='pnm' type='text' maxlength='12' value='${esc(u.name)}' placeholder='이름'><button onclick='saveName()'>저장</button></div><div class='sub' style='text-align:center'>내 코드 <b style='font-size:26px;letter-spacing:6px;color:var(--fg)'>${u.code}</b> <button data-c='${u.code}' onclick='copyStr(this.dataset.c)' style='padding:2px 10px;font-size:12px'>복사</button><br>친구가 이 코드로 나를 추가할 수 있어요</div><div style='text-align:center'>${u.elo?g[1]+' ELO '+u.elo+' · '+g[2]:'ELO 미측정 (📊 ELO 측정하기)'}</div><button onclick='doLogout()'>로그아웃</button>`}
 async function doSignup(){const id=$('aid').value.trim(),p1=$('apw').value,p2=$('apw2').value,m=$('accm'),a=accs(),k=id.toLowerCase();
  if(!/^[A-Za-z0-9_가-힣]{3,16}$/.test(id)){m.textContent='아이디는 3~16자 (영문·숫자·_·한글)로 적어 주세요';return}
  if(a[k]){m.textContent='이미 있는 아이디예요';return}
  if(p1.length<4){m.textContent='비밀번호는 4자 이상이어야 해요';return}
  if(p1!==p2){m.textContent='비밀번호 확인이 달라요';return}
- const salt=rcode(10);let code;do{code=rcode(12)}while(Object.values(a).some(x=>x.code===code));
- const u={id:k,salt,hash:await hpw(p1,salt),name:id,code,photo:'',av:'',elo:0,best:0,friends:[],fc:{},created:Date.now()};adoptElo(u);a[k]=u;lsSet(AK,a);
+ const salt=rcode(10);let code;do{code=ncode()}while(Object.values(a).some(x=>x.code===code));
+ const u={id:k,sid:rcode(12),salt,hash:await hpw(p1,salt),name:id,code,photo:'',av:'',elo:0,best:0,friends:[],fc:{},created:Date.now()};adoptElo(u);a[k]=u;lsSet(AK,a);
  localStorage.setItem(SESS,k);accTab=0;refreshAcc();drawAcc();sfx('ok');toast('가입 완료! 로그인됐어요')}
 async function doLogin(){const k=$('aid').value.trim().toLowerCase(),p=$('apw').value,u=accs()[k],m=$('accm');
  if(!u||u.hash!==await hpw(p,u.salt)){m.textContent='아이디 또는 비밀번호가 맞지 않아요';sfx('bad');return}
@@ -1406,23 +745,23 @@ function tx(to,m){const u=me();if(!u)return;const env={id:rcode(8),to,from:u.cod
 function rx(env){const u=me();if(!u||!env||env.to!==u.code||seen.has(env.id))return;seen.add(env.id);if(seen.size>300)seen.clear();hdl(env.from,env.m)}
 function busy2(){return !!elt||edit||(!$('game').hidden&&!over)||!!pend2||!!inv}
 function hdl(from,m){const u=me();
- if(m.t==='ping')tx(from,{t:'pong',re:m.n,name:u.name,elo:u.elo||0,av:(u.av&&u.av.length<2600)?u.av:'',st:busy2()?'busy':'idle'});
+ if(m.t==='ping'){if(m.want&&m.want!==u.sid)return;tx(from,{t:'pong',re:m.n,sid:u.sid,name:u.name,elo:u.elo||0,av:(u.av&&u.av.length<2600)?u.av:'',st:busy2()?'busy':'idle'})}
  else if(m.t==='pong'){const f=pgw[from];if(f&&f.n===m.re)f.r(m)}
- else if(m.t==='ch'){if(busy2()){tx(from,{t:'no',why:'busy'});return}inv={from,name:m.name||'친구',av:m.av||''};showInv()}
+ else if(m.t==='ch'){if(m.want&&m.want!==u.sid)return;if(busy2()){tx(from,{t:'no',why:'busy'});return}inv={from,name:m.name||'친구',av:m.av||''};showInv()}
  else if(m.t==='ok'){if(pend2&&pend2.to===from)startOffer(from)}
  else if(m.t==='no'){if(pend2&&pend2.to===from){pend2=null;invClose();toast(m.why==='busy'?'상대가 지금 바빠요':'상대가 거절했어요');sfx('bad')}}
  else if(m.t==='offer'){if(inv&&inv.from===from&&inv.acc)answerOffer(from,m.sdp)}
  else if(m.t==='ans'){if(pend2&&pend2.to===from&&pc)pc.setRemoteDescription(dec(m.sdp)).catch(()=>{})}}
-function ping(code){return new Promise(r=>{const n=rcode(6);pgw[code]={n,r:m=>{delete pgw[code];r(m)}};tx(code,{t:'ping',n});setTimeout(()=>{if(pgw[code]&&pgw[code].n===n){delete pgw[code];r(null)}},3000)})}
+function ping(code){return new Promise(r=>{const n=rcode(6);pgw[code]={n,r:m=>{delete pgw[code];r(m)}};tx(code,{t:'ping',n,want:((me().fc[code]||{}).sid)||''});setTimeout(()=>{if(pgw[code]&&pgw[code].n===n){delete pgw[code];r(null)}},3000)})}
 function frOpen(){const u=me();if(!u){toast('로그인하면 친구 기능을 쓸 수 있어요');accOpen(1);return}toMenu();frSt={};renderFr();frRefresh();scr(9)}
 function renderFr(){const u=me();if(!u)return;$('frc').textContent=u.code;
  $('frl').innerHTML=u.friends.length?u.friends.map(c=>{const f=u.fc[c]||{},st=frSt[c],dot=st==='idle'?'🟢':st==='busy'?'🟡':st==='off'?'⚫':'⚪',lab=st==='idle'?'온라인':st==='busy'?'대국 중':st==='off'?'오프라인':'확인 중…';
-  return`<div class='rk'>${avh(f,36)}<div style='flex:1;min-width:0'><b>${esc(f.name||'친구')}</b><br><small style='color:var(--mut)'>${c}<br>${dot} ${lab}${f.elo?' · ELO '+f.elo:''}</small></div><button class='help' ${st==='idle'?'':'disabled'} data-c='${c}' onclick='challenge(this.dataset.c)'>⚔ 신청</button><button data-c='${c}' onclick='frDel(this.dataset.c)'>🗑</button></div>`}).join(''):'<p class="sub">친구가 없어요. 친구의 12자리 코드를 입력해 추가하세요.</p>'}
-function frRefresh(){const u=me();if(!u)return;for(const c of u.friends){frSt[c]=undefined;ping(c).then(m=>{const x=me();if(!x)return;if(m){x.fc[c]={name:m.name,elo:m.elo,av:m.av,t:Date.now()};frSt[c]=m.st;saveMe(x)}else frSt[c]='off';if(!$('m10c').hidden)renderFr()})}renderFr()}
-function frAdd(){const u=me(),c=$('frin').value.trim();if(!/^[A-Za-z0-9]{12}$/.test(c)){toast('12자리 코드를 입력하세요');return}if(c===u.code){toast('내 코드예요');return}if(u.friends.includes(c)){toast('이미 친구예요');return}u.friends.push(c);saveMe(u);$('frin').value='';renderFr();frRefresh();toast('친구를 추가했어요')}
+  return`<div class='rk'>${avh(f,36)}<div style='flex:1;min-width:0'><b>${esc(f.name||'친구')}</b><br><small style='color:var(--mut)'>${c}<br>${dot} ${lab}${f.elo?' · ELO '+f.elo:''}</small></div><button class='help' ${st==='idle'?'':'disabled'} data-c='${c}' onclick='challenge(this.dataset.c)'>⚔ 신청</button><button data-c='${c}' onclick='frDel(this.dataset.c)'>🗑</button></div>`}).join(''):'<p class="sub">친구가 없어요. 친구의 숫자 4자리 코드를 입력해 추가하세요.</p>'}
+function frRefresh(){const u=me();if(!u)return;for(const c of u.friends){frSt[c]=undefined;ping(c).then(m=>{const x=me();if(!x)return;if(m){x.fc[c]={name:m.name,elo:m.elo,av:m.av,sid:m.sid,t:Date.now()};frSt[c]=m.st;saveMe(x)}else frSt[c]='off';if(!$('m10c').hidden)renderFr()})}renderFr()}
+function frAdd(){const u=me(),c=$('frin').value.trim();if(!/^\d{4}$/.test(c)){toast('숫자 4자리 코드를 입력하세요');return}if(c===u.code){toast('내 코드예요');return}if(u.friends.includes(c)){toast('이미 친구예요');return}u.friends.push(c);saveMe(u);$('frin').value='';renderFr();frRefresh();toast('친구를 추가했어요')}
 function frDel(c){const u=me();u.friends=u.friends.filter(x=>x!==c);delete u.fc[c];saveMe(u);renderFr()}
 function challenge(code){const u=me();if(!u||frSt[code]!=='idle'){toast('지금은 신청할 수 없어요');return}if(busy2()){toast('지금은 바빠서 신청할 수 없어요');return}
- pend2={to:code,name:(u.fc[code]||{}).name||'친구'};tx(code,{t:'ch',name:u.name,av:(u.av&&u.av.length<2600)?u.av:''});
+ pend2={to:code,name:(u.fc[code]||{}).name||'친구'};tx(code,{t:'ch',want:(u.fc[code]||{}).sid||'',name:u.name,av:(u.av&&u.av.length<2600)?u.av:''});
  $('invc').innerHTML=`<p style='text-align:center'>⚔ <b>${esc(pend2.name)}</b>님에게 신청했어요…<br><small>30초 안에 수락하면 시작돼요</small></p><button onclick='pendCancel()'>취소</button>`;$('invp').hidden=false;
  clearTimeout(ntt);ntt=setTimeout(()=>{if(pend2&&mode!=='net'){pend2=null;invClose();netClose();toast('응답이 없어요')}},30000)}
 function pendCancel(){pend2=null;netClose();invClose()}
@@ -1434,10 +773,11 @@ function invNo(){if(inv)tx(inv.from,{t:'no',why:'declined'});inv=null;invClose()
 async function startOffer(from){try{netClose();netRole='h';pc=new RTCPeerConnection(ICE);dc=pc.createDataChannel('chess');netBind(dc);await pc.setLocalDescription(await pc.createOffer());await icew(pc);tx(from,{t:'offer',sdp:enc(pc.localDescription)});
  clearTimeout(ntt);ntt=setTimeout(()=>{if(mode!=='net'){pend2=null;invClose();netClose();toast('연결 시간이 초과됐어요')}},30000)}catch(e){toast('연결에 실패했어요');pend2=null;invClose()}}
 async function answerOffer(from,sdp){try{netClose();netRole='g';pc=new RTCPeerConnection(ICE);pc.ondatachannel=e=>{dc=e.channel;netBind(dc)};await pc.setRemoteDescription(dec(sdp));await pc.setLocalDescription(await pc.createAnswer());await icew(pc);tx(from,{t:'ans',sdp:enc(pc.localDescription)})}catch(e){toast('연결에 실패했어요');inv=null;invClose()}}
+function migrate(){const a=accs();let ch=0;for(const k in a){const u=a[k];if(!/^\d{4}$/.test(u.code||'')){let c;do{c=ncode()}while(Object.values(a).some(x=>x.code===c));u.code=c;ch=1}if(!u.sid){u.sid=rcode(12);ch=1}u.friends=u.friends||[];u.fc=u.fc||{};const f=u.friends.filter(c=>/^\d{4}$/.test(c));if(f.length!==u.friends.length){u.friends=f;ch=1}}if(ch)lsSet(AK,a)}
 applySt();
+migrate();
 refreshAcc();
 {const hj=/^#j=(.+)$/.exec(location.hash);if(hj){netOpen();netJoinUI();$('nta').value=hj[1];history.replaceState(null,'',location.pathname+location.search)}}
 </script>
-
-
-</body></html>
+</body>
+</html>
